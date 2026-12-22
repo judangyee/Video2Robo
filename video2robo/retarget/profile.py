@@ -1,0 +1,1 @@
+# YAML파일을 읽어 로봇 데이터 Reading
