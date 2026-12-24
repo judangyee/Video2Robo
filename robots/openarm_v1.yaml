@@ -1,0 +1,4 @@
+# 모델: https://github.com/enactic/openarm_mujoco 를 이 레포 옆 폴더에 clone
+# 팔/관절/시작 자세는 자동 인식. 직접 지정하는 방법은 video2robo/retarget/profile.py 참고.
+name: openarm_v1
+model: ../../openarm_mujoco/v1/pedestal/pedestal.xml

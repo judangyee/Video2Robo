@@ -1,0 +1,6 @@
+__pycache__/
+MUJOCO_LOG.TXT
+
+# 촬영본과 결과물은 올리지 않고 폴더만 유지
+data/*/*
+!data/*/.gitkeep

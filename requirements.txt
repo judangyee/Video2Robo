@@ -4,3 +4,4 @@ pupil-apriltags
 mujoco
 ultralytics
 scipy
+pyyaml
