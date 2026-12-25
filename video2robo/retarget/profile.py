@@ -14,6 +14,8 @@
         home: [IK 시작 각도, ...]      # rad, joints와 같은 순서
         site: 추적할 site 이름         # 없으면 마지막 관절 위치(손목)
         tcp_offset: [x, y, z]          # site 좌표계에서 본 집는 지점 [m], 없으면 0
+        hand_z: [0, 0, 1]              # site 좌표계에서 집게가 뻗는 방향   ┐ 둘 다 없으면 손가락
+        hand_y: [0, 1, 0]              # site 좌표계에서 집게가 벌어지는 방향 ┘ 관절로 자동 계산
       right: ...
 """
 import re
@@ -39,6 +41,7 @@ class RobotProfile:
     arms: dict          # {"left": (관절 이름들, site 이름), ...} — IKSolver에 그대로 넘김
     q_home: np.ndarray  # 전체 관절 시작 각도 — solve_trajectory의 q0
     tcp_offset: dict    # {"left": (3,), "right": (3,)} [m]
+    hand_in_site: dict  # {"left": (3, 3), ...} 열 = site에서 본 로봇 손의 x, y, z축 (schema.py의 손 축과 짝)
 
 
 # ── 1. 파일 읽기 ─────────────────────────────────────────
@@ -119,7 +122,47 @@ def _default_home(m: mujoco.MjModel, name: str) -> float:
     return 0.0 if not j.limited[0] or lo + margin < 0 < hi - margin else float((lo + hi) / 2)
 
 
-# ── 4. 전체 조립 ─────────────────────────────────────────
+# ── 4. 손 방향 ─────────────────────────────────────────
+def _hand_matrix(z, y) -> np.ndarray:
+    """뻗는 방향 z, 벌어지는 방향 y → 회전행렬. y는 z에 수직이 되게 보정."""
+    z, y = np.array(z, dtype=float), np.array(y, dtype=float)
+    if np.linalg.norm(np.cross(z, y)) < 1e-6:
+        raise ValueError(f"집게가 뻗는 방향 {z}과 벌어지는 방향 {y}이 0이거나 나란합니다")
+    z /= np.linalg.norm(z)
+    y -= z * (y @ z)
+    y /= np.linalg.norm(y)
+    return np.stack([np.cross(y, z), y, z], axis=1)
+
+
+def find_hand(m: mujoco.MjModel, wrist_joint: str, site: str) -> np.ndarray:
+    """손목 뒤에 달린 손가락 관절로 hand_in_site 계산.
+
+    뻗는 방향 = 손목 관절 → 손가락 관절들의 중심.
+    벌어지는 방향 = 미끄럼 관절이면 그 축, 회전 관절이면 축에 수직인 방향.
+    y의 부호는 정할 수 없다 (두 손가락 집게는 180° 뒤집어도 같음 → frames.py의 flip으로 고름).
+    """
+    wrist = m.joint(wrist_joint)
+    wrist_body = wrist.bodyid[0]
+    fingers = []
+    for j in range(m.njnt):
+        b = m.body_parentid[m.jnt_bodyid[j]]
+        while b > wrist_body:
+            b = m.body_parentid[b]
+        if b == wrist_body:
+            fingers.append(j)
+    if not fingers:
+        raise ValueError(f"{wrist_joint} 뒤에 손가락 관절이 없음")
+
+    d = mujoco.MjData(m)
+    mujoco.mj_kinematics(m, d)
+    to_site = d.site(site).xmat.reshape(3, 3).T
+    z = to_site @ (d.xanchor[fingers].mean(axis=0) - d.xanchor[wrist.id])
+    axis = to_site @ d.xaxis[fingers[0]]
+    slide = m.jnt_type[fingers[0]] == mujoco.mjtJoint.mjJNT_SLIDE
+    return _hand_matrix(z, axis if slide else np.cross(axis, z))
+
+
+# ── 5. 전체 조립 ─────────────────────────────────────────
 def load_profile(path) -> RobotProfile:
     path = Path(path)
     cfg = {"model": path.name}
@@ -152,8 +195,20 @@ def load_profile(path) -> RobotProfile:
         home.update(zip(joints, q))        # IKSolver와 같은 순서, 공유 관절은 한 번만
         tcp_offset[s] = np.array(given[s].get("tcp_offset", [0, 0, 0]), dtype=float)
 
-    return RobotProfile(cfg.get("name", path.stem), spec.compile(), arms,
-                        np.array(list(home.values()), dtype=float), tcp_offset)
+    model = spec.compile()                 # 위에서 추가한 site 반영
+    hand_in_site = {}
+    for s, (joints, site) in arms.items():
+        try:
+            if "hand_z" in given[s] or "hand_y" in given[s]:
+                hand_in_site[s] = _hand_matrix(given[s]["hand_z"], given[s]["hand_y"])
+            else:
+                hand_in_site[s] = find_hand(model, joints[-1], site)
+        except (ValueError, KeyError) as e:
+            raise ValueError(f"{path}: {s} 손 방향을 구하지 못함 ({e}). "
+                             f"YAML의 arms.{s}에 hand_z와 hand_y를 함께 적어주세요") from e
+
+    return RobotProfile(cfg.get("name", path.stem), model, arms,
+                        np.array(list(home.values()), dtype=float), tcp_offset, hand_in_site)
 
 
 if __name__ == "__main__":  # 인식 결과 확인: python -m video2robo.retarget.profile 로봇.urdf
@@ -161,4 +216,6 @@ if __name__ == "__main__":  # 인식 결과 확인: python -m video2robo.retarge
     p = load_profile(sys.argv[1])
     print(p.name)
     for side, (joints, site) in p.arms.items():
+        hand = p.hand_in_site[side].round(2) + 0.0
         print(f"  {side}: 관절 {len(joints)}개 {joints}, 추적 지점 {site}")
+        print(f"        집게가 뻗는 방향 {hand[:, 2]}, 벌어지는 방향 {hand[:, 1]}")

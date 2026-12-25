@@ -72,3 +72,18 @@ def test_unknown_names_fail_then_yaml_fixes_it(tmp_path):
     ("yumi_joint_1_r", "right"), ("LARM_WRIST_R", "left"), ("torso_yaw", None), ("elbow_roll", None)])
 def test_side(name, side):
     assert _side(name) == side
+
+
+def test_hand_direction(tmp_path):
+    urdf = _write_urdf(tmp_path)
+    H = load_profile(urdf).hand_in_site["left"]   # 그리퍼: 손목의 +x 쪽에 있고 z축으로 회전
+    assert np.allclose(H[:, 2], [1, 0, 0]) and np.allclose(abs(H[:, 1]), [0, 1, 0])
+    assert np.isclose(np.linalg.det(H), 1)
+
+    urdf.write_text(urdf.read_text().replace('name="left_gripper" type="revolute"',
+                                             'name="left_gripper" type="fixed"'))
+    with pytest.raises(ValueError, match="hand_z"):
+        load_profile(urdf)
+    path = tmp_path / "robot.yaml"
+    path.write_text("model: robot.urdf\narms:\n  left: {hand_z: [0, 0, -2], hand_y: [0, 1, 0]}\n")
+    assert np.allclose(load_profile(path).hand_in_site["left"][:, 2], [0, 0, -1])
