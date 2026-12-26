@@ -2,3 +2,8 @@
 # 팔/관절/시작 자세는 자동 인식. 직접 지정하는 방법은 video2robo/retarget/profile.py 참고.
 name: openarm_v2
 model: ../../openarm_mujoco/v2/pedestal/pedestal.xml
+arms:
+  left:
+    tcp_offset: [0, 0, -0.15]   # 손목 → 집는 지점 [m], 어림값
+  right:
+    tcp_offset: [0, 0, -0.15]
